@@ -1,0 +1,40 @@
+name: audit-oidc-env
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  noenv:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange without environment
+        shell: bash
+        env:
+          JOB_LABEL: NOENV
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "${JOB_LABEL}_exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "${JOB_LABEL}_body=$(printf '%s' "$BODY" | head -c 220)"; fi
+
+  with_env:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Exchange with environment
+        shell: bash
+        env:
+          JOB_LABEL: ENV
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "${JOB_LABEL}_exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "${JOB_LABEL}_body=$(printf '%s' "$BODY" | head -c 220)"; fi
+
