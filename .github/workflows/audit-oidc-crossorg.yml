@@ -1,0 +1,34 @@
+name: audit-oidc-crossorg
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange ID token and probe cross-org same-name repo
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "exchange_body=$(printf '%s' "$BODY" | head -c 300)"; exit 0; fi
+          TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+          RESP_FILE="$RUNNER_TEMP/api_resp.json"
+          for spec in \
+            "A repos/ctfteddy-mergify-lab-e453/preaudit-fixture/merge-queue/branches" \
+            "B repos/ctfteddy-mergify-lab2-e453/preaudit-fixture/merge-queue/branches" \
+            "C orgs/ctfteddy-mergify-lab2-e453/repositories/preaudit-fixture" \
+            "D orgs/ctfteddy-mergify-lab2-e453/repositories/preaudit-fixture/pulls" \
+            "E repos/ctfteddy-mergify-lab2-e453/preaudit-fixture/logs" \
+            "F orgs/ctfteddy-mergify-lab2-e453/repositories/preaudit-fixture/merge-queue/merge-journal"; do
+            label=${spec%% *}; path=${spec#* }
+            code=$(curl -sS -o "$RESP_FILE" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "https://api.mergify.com/v1/$path")
+            err=$(jq -r '.error_code // .detail // empty' "$RESP_FILE" 2>/dev/null | head -c 100)
+            echo "CROSS $label $path -> $code ${err:+| $err}"
+          done
