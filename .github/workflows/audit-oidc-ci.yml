@@ -1,0 +1,46 @@
+name: audit-oidc-ci
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange and probe CI Reporting endpoints
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "exchange_body=$(printf '%s' "$BODY" | head -c 300)"; exit 0; fi
+          TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+          RESP_FILE="$RUNNER_TEMP/api_resp.json"
+          O=ctfteddy-mergify-lab-e453
+          R=preaudit-fixture
+          probe() {
+            label=$1; method=$2; path=$3; ctype=$4; body=$5
+            if [ -n "$body" ]; then
+              code=$(curl -sS -o "$RESP_FILE" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $TOKEN" -H "Content-Type: $ctype" --data-binary "$body" "https://api.mergify.com/v1/$path")
+            else
+              code=$(curl -sS -o "$RESP_FILE" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $TOKEN" "https://api.mergify.com/v1/$path")
+            fi
+            err=$(jq -r '.error_code // .detail // empty' "$RESP_FILE" 2>/dev/null | head -c 140)
+            echo "CI $label -> $code ${err:+| $err}"
+          }
+          probe flaky-settings GET "ci/$O/repositories/$R/flaky-detection-settings" "" ""
+          probe flaky-context GET "ci/$O/repositories/$R/flaky-detection-context?branch_name=main" "" ""
+          probe test-retry-context GET "ci/$O/repositories/$R/test-retry-context?head_sha=0000000000000000000000000000000000000000" "" ""
+          probe pull-requests GET "ci/$O/repositories/$R/pull-requests?head_sha=0000000000000000000000000000000000000000" "" ""
+          probe test-selection GET "ci/$O/repositories/$R/test-selection?branch=main&head_sha=0000000000000000000000000000000000000000&pipeline_name=audit&job_name=audit" "" ""
+          probe known-tests GET "ci/$O/repositories/$R/known-tests?branch_name=main" "" ""
+          probe test-states GET "ci/$O/repositories/$R/test-states" "" ""
+          probe search-tests GET "ci/$O/repositories/$R/search/tests?q=audit" "" ""
+          probe test-runs GET "ci/$O/repositories/$R/tests/runs?head_sha=0000000000000000000000000000000000000000" "" ""
+          probe verdict-empty POST "ci/$O/repositories/$R/test-session-verdicts" "application/json" "{}"
+          probe traces-bad POST "ci/$O/repositories/$R/traces" "application/json" "notprotobuf"
+          probe org-logs GET "orgs/$O/logs" "" ""
