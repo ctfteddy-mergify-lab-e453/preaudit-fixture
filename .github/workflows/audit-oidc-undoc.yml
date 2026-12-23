@@ -1,0 +1,54 @@
+name: audit-oidc-undoc
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange and probe undocumented CI routes
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "U_exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "U_exchange_body=$(printf '%s' "$BODY" | head -c 250)"; exit 0; fi
+          TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+          RF="$RUNNER_TEMP/u_resp.json"
+          O=ctfteddy-mergify-lab-e453
+          R=preaudit-fixture
+          for path in \
+            "ci/$O/jobs" \
+            "ci/$O/jobs/branches" \
+            "ci/$O/jobs/metrics" \
+            "ci/$O/jobs/names" \
+            "ci/$O/jobs/pipeline_names" \
+            "ci/$O/jobs/stats" \
+            "ci/$O/jobs_count" \
+            "ci/$O/queue/metrics" \
+            "ci/$O/runners/names" \
+            "ci/$O/runners/available_labels" \
+            "ci/$O/runners/group_names" \
+            "ci/$O/runners/labels" \
+            "ci/$O/runners/metrics" \
+            "ci/$O/runners/fleet-config" \
+            "ci/$O/repositories/$R/auto-quarantine/config" \
+            "ci/$O/repositories/$R/flaky-detection-config" \
+            "ci/$O/repositories/$R/new-tests" \
+            "ci/$O/repositories/$R/retry_rules" \
+            "ci/$O/repositories/$R/test-jobs" \
+            "ci/$O/repositories/$R/test-retry/config" \
+            "ci/$O/repositories/$R/test-tracked-branches" \
+            "ci/$O/repositories/$R/tests-setup-status" \
+            "ci/$O/repositories/$R/tests/names" \
+            "ci/$O/repositories/$R/tests/job_names" \
+            "ci/$O/repositories/$R/tests/pipeline_names"; do
+            code=$(curl -sS -o "$RF" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "https://api.mergify.com/v1/$path")
+            ec=$(jq -r '.error_code // .detail // empty' "$RF" 2>/dev/null | head -c 120)
+            echo "U $path -> $code ${ec:+| $ec}"
+          done
