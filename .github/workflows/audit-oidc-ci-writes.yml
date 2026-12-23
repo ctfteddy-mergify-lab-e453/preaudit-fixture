@@ -1,0 +1,36 @@
+name: audit-oidc-ci-writes
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange and probe CI write paths
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "W_exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "W_exchange_body=$(printf '%s' "$BODY" | head -c 250)"; exit 0; fi
+          TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+          RF="$RUNNER_TEMP/w_resp.json"
+          call() {
+            label=$1; method=$2; path=$3
+            code=$(curl -sS -o "$RF" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "https://api.mergify.com/v1/$path")
+            ec=$(jq -r '.error_code // .detail // empty' "$RF" 2>/dev/null | head -c 120)
+            echo "W $label -> $code ${ec:+| $ec}"
+          }
+          O1=ctfteddy-mergify-lab-e453
+          O2=ctfteddy-mergify-lab2-e453
+          call org2-traces POST "ci/$O2/repositories/preaudit-fixture/traces"
+          call org2-verdicts POST "ci/$O2/repositories/preaudit-fixture/test-session-verdicts"
+          call org2-scopes PUT "repos/$O2/preaudit-fixture/commits/0000000000000000000000000000000000000000/scopes"
+          call own-traces POST "ci/$O1/repositories/preaudit-fixture/traces"
+          call own-verdicts POST "ci/$O1/repositories/preaudit-fixture/test-session-verdicts"
+          call own-scopes PUT "repos/$O1/preaudit-fixture/commits/0000000000000000000000000000000000000000/scopes"
