@@ -1,0 +1,42 @@
+name: audit-oidc-orgperm
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange and probe org-level paths
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID_TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com" | jq -r .value)
+          RESP=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' --data "$(jq -nc --arg t "$ID_TOKEN" '{id_token:$t}')" "https://api.mergify.com/v1/ci/oidc/exchange")
+          CODE=$(printf '%s' "$RESP" | tail -1)
+          BODY=$(printf '%s' "$RESP" | sed '$d')
+          echo "O_exchange_http=$CODE"
+          if [ "$CODE" != "200" ]; then echo "O_exchange_body=$(printf '%s' "$BODY" | head -c 250)"; exit 0; fi
+          TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+          RF="$RUNNER_TEMP/o_resp.json"
+          O=ctfteddy-mergify-lab-e453
+          call() {
+            label=$1; method=$2; path=$3; body=$4
+            if [ -n "$body" ]; then
+              code=$(curl -sS -o "$RF" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data "$body" "https://api.mergify.com/v1/$path")
+            else
+              code=$(curl -sS -o "$RF" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $TOKEN" "https://api.mergify.com/v1/$path")
+            fi
+            ec=$(jq -r '.error_code // .detail // empty' "$RF" 2>/dev/null | head -c 120)
+            echo "O $label -> $code ${ec:+| $ec}"
+          }
+          call oidc-policies-list GET "orgs/$O/oidc/policies" ""
+          call oidc-policies-create POST "orgs/$O/oidc/policies" "{}"
+          call org-users GET "orgs/$O/users" ""
+          call role-grants GET "orgs/$O/role-grants" ""
+          call api-version GET "orgs/$O/api-version" ""
+          call org-logs GET "orgs/$O/logs" ""
+          call oidc-exchanges GET "ci/$O/oidc/exchanges" ""
+          call repo-by-name GET "orgs/$O/repositories/preaudit-fixture" ""
+          call user GET "user" ""
